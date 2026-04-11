@@ -4,9 +4,32 @@ import argparse
 import csv
 import json
 import os
+import sys
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
+
+
+def _discover_repo_root() -> Path:
+    this_file = Path(__file__).resolve()
+    for candidate in [this_file.parent] + list(this_file.parents):
+        if (candidate / "utils" / "run_manifest.py").exists():
+            return candidate
+    return Path.cwd()
+
+
+_REPO_ROOT = _discover_repo_root()
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from utils.run_manifest import (
+    build_base_manifest,
+    collect_eval_dir_metadata,
+    collect_prepared_data_metadata,
+    file_fingerprint,
+    write_manifest,
+)
 
 import matplotlib
 matplotlib.use("Agg")
@@ -205,6 +228,7 @@ def main() -> None:
 
     param_meta = np.load(os.path.join(args.data_out, "param_meta.npz"), allow_pickle=True)
     param_names = _decode_str_array(param_meta["param_names"])
+    roles = _decode_str_array(param_meta["role"]) if "role" in param_meta.files else ["unknown"] * len(param_names)
     low = param_meta["prior_low"].astype(np.float32)
     high = param_meta["prior_high"].astype(np.float32)
     prange = (high - low).astype(np.float32)
@@ -250,6 +274,7 @@ def main() -> None:
         w = csv.writer(f)
         w.writerow([
             "param",
+            "role",
             "pearson_erp", "pearson_erp_lo", "pearson_erp_hi",
             "pearson_tfr", "pearson_tfr_lo", "pearson_tfr_hi",
             "pearson_hybrid", "pearson_hybrid_lo", "pearson_hybrid_hi",
@@ -263,6 +288,7 @@ def main() -> None:
             best = feats[int(np.nanargmax(pear[i]))]
             w.writerow([
                 nm,
+                roles[i],
                 pear[i, 0], pear_lo[i, 0], pear_hi[i, 0],
                 pear[i, 1], pear_lo[i, 1], pear_hi[i, 1],
                 pear[i, 2], pear_lo[i, 2], pear_hi[i, 2],
@@ -271,6 +297,44 @@ def main() -> None:
                 rmse_norm[i, 2], rmse_lo[i, 2], rmse_hi[i, 2],
                 gain[i], gain_lo[i], gain_hi[i],
                 best,
+            ])
+
+
+    summary_csv = os.path.join(args.out_dir, f"recoverability_role_summary_{args.split}.csv")
+    with open(summary_csv, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([
+            "summary_scope",
+            "summary_role",
+            "n_params",
+            "pearson_erp_mean",
+            "pearson_tfr_mean",
+            "pearson_hybrid_mean",
+            "rmse_norm_erp_mean",
+            "rmse_norm_tfr_mean",
+            "rmse_norm_hybrid_mean",
+            "hybrid_gain_over_best_single_mean",
+        ])
+
+        group_defs = [
+            ("legacy_all_9", "all_latent_quantities", np.ones(P, dtype=bool)),
+            ("internal_only_7", "internal_model_parameter", np.array([r == "internal_model_parameter" for r in roles], dtype=bool)),
+            ("exogenous_only_2", "exogenous_drive_quantity", np.array([r == "exogenous_drive_quantity" for r in roles], dtype=bool)),
+        ]
+        for scope, role_label, mask in group_defs:
+            if not np.any(mask):
+                continue
+            w.writerow([
+                scope,
+                role_label,
+                int(np.sum(mask)),
+                float(np.nanmean(pear[mask, 0])),
+                float(np.nanmean(pear[mask, 1])),
+                float(np.nanmean(pear[mask, 2])),
+                float(np.mean(rmse_norm[mask, 0])),
+                float(np.mean(rmse_norm[mask, 1])),
+                float(np.mean(rmse_norm[mask, 2])),
+                float(np.nanmean(gain[mask])),
             ])
 
     fig_h = max(5.8, 0.62 * P + 1.6)
@@ -313,8 +377,12 @@ def main() -> None:
 
     fig, ax = plt.subplots(figsize=(9.5, max(5.6, 0.52 * P + 1.6)))
     y = np.arange(P)
-    xerr = np.vstack([gain - gain_lo, gain_hi - gain])
-    ax.barh(y, gain, xerr=xerr, capsize=3)
+    ax.barh(y, gain)
+    for i in range(P):
+        lo_i = float(min(gain_lo[i], gain_hi[i]))
+        hi_i = float(max(gain_lo[i], gain_hi[i]))
+        ax.hlines(y[i], lo_i, hi_i, colors="black", linewidth=1.2)
+        ax.vlines([lo_i, hi_i], y[i] - 0.12, y[i] + 0.12, colors="black", linewidth=1.0)
     ax.axvline(0.0, linestyle="--", linewidth=1.2, color="black")
     ax.set_yticks(y)
     ax.set_yticklabels(param_names)
@@ -334,17 +402,68 @@ def main() -> None:
         "erp_eval": str(erp["path"].item()),
         "tfr_eval": str(tfr["path"].item()),
         "hybrid_eval": str(hyb["path"].item()),
+        "role_counts": {
+            "internal_model_parameter": int(sum(r == "internal_model_parameter" for r in roles)),
+            "exogenous_drive_quantity": int(sum(r == "exogenous_drive_quantity" for r in roles)),
+        },
         "plots": [
             f"recoverability_pearson_heatmap_{args.split}.png",
             f"recoverability_rmse_norm_heatmap_{args.split}.png",
             f"hybrid_gain_over_best_single_{args.split}.png",
         ],
+        "tables": [
+            f"recoverability_table_{args.split}.csv",
+            f"recoverability_role_summary_{args.split}.csv",
+        ],
     }
-    with open(os.path.join(args.out_dir, f"summary_compare_{args.split}.json"), "w") as f:
+    summary_json_path = os.path.join(args.out_dir, f"summary_compare_{args.split}.json")
+    with open(summary_json_path, "w") as f:
         json.dump(summary, f, indent=2)
+
+    output_paths = {
+        f"recoverability_table_{args.split}.csv": table_csv,
+        f"recoverability_role_summary_{args.split}.csv": summary_csv,
+        f"recoverability_pearson_heatmap_{args.split}.png": os.path.join(args.out_dir, f"recoverability_pearson_heatmap_{args.split}.png"),
+        f"recoverability_pearson_heatmap_{args.split}.pdf": os.path.join(args.out_dir, f"recoverability_pearson_heatmap_{args.split}.pdf"),
+        f"recoverability_rmse_norm_heatmap_{args.split}.png": os.path.join(args.out_dir, f"recoverability_rmse_norm_heatmap_{args.split}.png"),
+        f"recoverability_rmse_norm_heatmap_{args.split}.pdf": os.path.join(args.out_dir, f"recoverability_rmse_norm_heatmap_{args.split}.pdf"),
+        f"hybrid_gain_over_best_single_{args.split}.png": os.path.join(args.out_dir, f"hybrid_gain_over_best_single_{args.split}.png"),
+        f"hybrid_gain_over_best_single_{args.split}.pdf": os.path.join(args.out_dir, f"hybrid_gain_over_best_single_{args.split}.pdf"),
+        f"summary_compare_{args.split}.json": summary_json_path,
+    }
+
+    manifest = build_base_manifest("compare_feature_sets", str(_REPO_ROOT))
+    manifest["feature_comparison"] = {
+        "split": args.split,
+        "n_eval": int(theta_true.shape[0]),
+        "n_bootstrap": int(args.n_bootstrap),
+        "seed": int(args.seed),
+        "dpi": int(args.dpi),
+        "feature_labels": feats,
+        "role_counts": summary["role_counts"],
+        "summary_json": os.path.abspath(summary_json_path),
+    }
+    manifest["data"] = collect_prepared_data_metadata(args.data_out)
+    manifest["data"]["prepared_arrays"] = {
+        "params.npy": file_fingerprint(os.path.join(args.data_out, "params.npy")),
+        "features.npy": file_fingerprint(os.path.join(args.data_out, "features.npy")),
+        "features_erp.npy": file_fingerprint(os.path.join(args.data_out, "features_erp.npy")),
+        "features_tfr.npy": file_fingerprint(os.path.join(args.data_out, "features_tfr.npy")),
+    }
+    manifest["inputs"] = {
+        "erp_eval": collect_eval_dir_metadata(args.erp_dir, args.split),
+        "tfr_eval": collect_eval_dir_metadata(args.tfr_dir, args.split),
+        "hybrid_eval": collect_eval_dir_metadata(args.hybrid_dir, args.split),
+    }
+    manifest["outputs"] = {
+        "out_dir": os.path.abspath(args.out_dir),
+        "files": {name: file_fingerprint(path) for name, path in output_paths.items()},
+    }
+    manifest_path = write_manifest(os.path.join(args.out_dir, "compare_feature_sets_manifest.json"), manifest)
 
     print("[compare_feature_sets] wrote:", args.out_dir)
     print("[compare_feature_sets] table:", table_csv)
+    print("[compare_feature_sets] manifest:", manifest_path)
 
 
 if __name__ == "__main__":

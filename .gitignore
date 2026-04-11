@@ -1,64 +1,60 @@
-cat > .gitignore <<'EOF'
-# --- Python ---
+# Python
 __pycache__/
 *.py[cod]
 *.so
 *.dylib
 *.egg-info/
-dist/
 build/
+dist/
 
-# --- Virtual environments ---
+# Virtual environments
 .venv/
-venv/
 .venv_sbi/
-.venv_sbi*/
+venv/
 
-# --- OS / editor ---
-.DS_Store
-.vscode/
-
-# --- Generated outputs / logs ---
-models_out/
-plots/
-data_out/
-results/
-runs/
-wandb/
-sbi-logs/
-paper/
-
-# --- Large data artifacts (keep code in data/ tracked) ---
-data/*.h5
-data/*.npy
-data/*.npz
-data/*.zip
-
-# --- ML artifacts ---
-*.tfevents.*
-*.ckpt
-*.pth
-*.pt
-*.keras
-EOF
-# --- Safe publish ignore rules ---
+# Tooling caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
+
+# Editor / OS clutter
+.DS_Store
 .idea/
-models_out*/
-plots*/
+.vscode/
+
+# Local datasets and generated artifacts
+audit_runs/
+chbmit_bids/
+data/*.h5
+data/*.npy
+data/*.npz
+data/*.zip
+data_out/
+data_out*/
 figures/
 figures*/
-data_out
-data_out*/
+models_out/
+models_out*/
+paper/
+paper_packet*/
+plots/
+plots*/
 results*/
-paper_packet*
+runs/
+sbi-logs/
+wandb/
+real_validation_*/
+
+# Model artifacts
+*.keras
+*.ckpt
+*.pth
+*.pt
+*.tfevents.*
+
+# Local logs and archives
 *.log
-*.h5
-*.npy
-*.npz
 *.zip
